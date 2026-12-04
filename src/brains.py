@@ -48,7 +48,7 @@ from memeng.engine import MemoryEngine
 # Allowed retention profiles — mirrors engine.py:48
 ALLOWED_PROFILES = {"balanced", "archival", "long_term", "short_term"}
 ALLOWED_EMBEDS = {"lexical", "local", "remote"}
-ENGRAM_TAG = "v0.2.0"
+ENGRAM_TAG = "v0.3.1"
 
 
 def _config_path(project_dir) -> Path:
@@ -133,10 +133,13 @@ def init_brain(project_dir, name: str, profile: str, embed: str = "lexical", thr
     p.mkdir(parents=True, exist_ok=True)
     db_path = p / "memory.db"
     s = SQLiteStore(str(db_path))
-    e = MemoryEngine(s)
-    e.init_database()
-    e.register_domain(name, retention_profile=profile)
-    e.attach_stream(f"positronic:{name}", name)
+    try:
+        e = MemoryEngine(s)
+        e.init_database()
+        e.register_domain(name, retention_profile=profile)
+        e.attach_stream(f"positronic:{name}", name)
+    finally:
+        s.conn.close()
 
     # update config
     cfg = _ensure_config(project_dir)
