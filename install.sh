@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # positronic one-line installer — fetches from GitHub, zero deps beyond git/node/python3
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/ShingWong/positronic-opencode-plugin/beta/install.sh | bash
-#   curl -fsSL https://raw.githubusercontent.com/ShingWong/positronic-opencode-plugin/beta/install.sh | bash -s -- --help
+#   curl -fsSL https://raw.githubusercontent.com/ShingWong/positronic-opencode-plugin/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/ShingWong/positronic-opencode-plugin/main/install.sh | bash -s -- --help
 #   curl -fsSL ... | bash -s -- --global   # default: global (~/.config/opencode/opencode.jsonc)
 #   curl -fsSL ... | bash -s -- --project  # project-local (.opencode/opencode.json)
 set -euo pipefail
 
 PLUGIN_REPO="https://github.com/ShingWong/positronic-opencode-plugin.git"
-PLUGIN_BRANCH="${PLUGIN_BRANCH:-beta}"
+PLUGIN_BRANCH="${PLUGIN_BRANCH:-main}"
 ENGRAM_REPO="https://github.com/ShingWong/positronic-engram.git"
 ENGRAM_REF="${ENGRAM_TAG:-main}"  # tag or branch; falls back to main if not found
 INSTALL_ROOT="${POSITRONIC_HOME:-$HOME/.local/share/positronic}"
@@ -180,7 +180,7 @@ cat <<EOF
 
 \033[1;32mDone.\033[0m One-line update for CI/CD:
   cd $PLUGIN_DIR && git pull && npm run build
-  # or re-run: curl -fsSL https://raw.githubusercontent.com/ShingWong/positronic-opencode-plugin/beta/install.sh | bash
+  # or re-run: curl -fsSL https://raw.githubusercontent.com/ShingWong/positronic-opencode-plugin/main/install.sh | bash
 
 Next:
   positronic init --brain kairos --profile long_term --embed lexical   # or: /positronic:init in opencode TUI
