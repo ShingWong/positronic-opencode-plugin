@@ -31,15 +31,11 @@ import { z } from "zod";
 
 // Every verb is delegated to the positronic_ai Python package (PAI, Task 8).
 // No python import in TS — always spawnSync `paiPython() -m positronic_ai <verb>`.
-// Fix 6 — PAI python resolution: the background `serve` process may not
-// inherit the venv PATH (live `No module named positronic_ai`). Explicit
-// candidates first (env override, then known venvs), PATH last.
-const PAI_PYTHONS = ["/mnt/k/devel/ft/.venv-pai/bin/python", "/tmp/ft2/bin/python", "python3"];
+// Explicit env override first (POSITRONIC_PYTHON / PAI_PYTHON), then PATH python3.
 export function paiPython(): string {
   const env = (typeof process !== "undefined" && process.env && (process.env.POSITRONIC_PYTHON || process.env.PAI_PYTHON)) || "";
-  for (const p of (env ? [env] : []).concat(PAI_PYTHONS)) {
-    if (p === "python3") return p;
-    try { fs.accessSync(p, fs.constants.X_OK); return p; } catch {}
+  if (env) {
+    try { fs.accessSync(env, fs.constants.X_OK); return env; } catch {}
   }
   return "python3";
 }
@@ -54,7 +50,7 @@ export function projectDir(): string | undefined {
   // to the repo umbrella instead — harmless: toolDir prefers args.dir and
   // ctx.directory first, and tests always pass explicit dirs.
   //
-  // Fix 10 follow-up (live ai1 finding): for a GLOBAL install the derived dir
+  // Fix 10 follow-up (global install): for a GLOBAL install the derived dir
   // (~/.local/share/positronic) is wrong-but-existent, and it SHADOWS the
   // correct process.cwd() when the serve daemon runs inside the project.
   // Only claim the dir when it quacks like a project (has .positronic/).
@@ -75,7 +71,7 @@ export function projectDir(): string | undefined {
 // PluginInput carries the real project dir; prefer it, keep projectDir() as a
 // last-resort fallback for older hosts.
 let __posProjectRoot: string | undefined;
-// Live finding (ai1 serve): ctx.worktree can be an OBJECT, not a string —
+// Live finding (serve): ctx.worktree can be an OBJECT, not a string —
 // blindly preferring it yields "v2 project root=[object Object]". Accept
 // only non-empty strings; unwrap common object shapes.
 export function asDir(v: any): string | undefined {
@@ -131,11 +127,10 @@ export function ctxProjectRoot(ctx: any): string | undefined {
   return asDir(ctx?.location) || asDir(ctx?.project) || undefined;
 }
 // Fix 12 — locations that are NOT a project even though the host names them:
-// the service's own setup arrives with location=$HOME (seen live: setup
-// location=$HOME), a daemon runs from its own cwd, and a container dir
-// (/usr/local/devel) is always the parent of a project, never the project.
-// Those stay untrusted, so they cannot steal the root from a real project;
-// every other project location is claimable before its first init.
+// the service's own setup arrives with location=$HOME, a daemon runs from its
+// own cwd, and a parent container dir is always an ancestor of a project, never
+// the project. Those stay untrusted, so they cannot steal the root from a real
+// project; every other project location is claimable before its first init.
 export function isNoiseDir(d: string): boolean {
   const home = process.env.HOME || os.homedir();
   if (d === home || d === process.cwd()) return true;
@@ -228,8 +223,7 @@ export function toolDir(args: any, ctx: any): string {
 // Fix 14 — tool calls resolve their directory PER SESSION. A shared serve
 // daemon calls setup() once per project, but __posProjectRoot is one global
 // slot: the last setup wins, so a synchronous toolDir() could send project A's
-// call into project B's brain (live report: sun-portal's brain returned from a
-// sure-state session). sessionDir() is the same per-session lookup live
+// call into project B's brain. sessionDir() is the same per-session lookup live
 // ingestion already uses. Order: explicit args.dir, the session's own project
 // dir, the call's trusted project location, its directory/worktree, then the
 // single-project global fallbacks (env/config/file-location/cwd).
@@ -307,7 +301,7 @@ async function ingestLive(partsToIngest: string[], dirHint?: string, role: strin
   if (Object.keys(brains).length === 0) { logIngest(`ingest skip: no brains dir=${dir}`); return; }
   const brainName = Object.keys(brains)[0];
   try {
-    const r = pai(["ingest", text, "--arousal", "0.5", "--brain", brainName, "--role", role], { cwd: dir, timeout: 60000 });
+    const r = pai(["ingest", "--text=" + text, "--arousal", "0.5", "--brain", brainName, "--role", role], { cwd: dir, timeout: 60000 });
     logIngest(`ingest done role=${role} brain=${brainName} dir=${dir} len=${text.length} ok=${r.ok} out=${JSON.stringify(r.json ?? r.error).slice(0, 200)}`);
   } catch (e: any) { logIngest(`ingest exception role=${role} brain=${brainName} err=${e?.message}`); }
 }
@@ -343,11 +337,16 @@ export function composeMarker(dir: string, sessionID: string): string {
 
 async function compactBrain(dir: string, sessionID: string) {
   try {
+    const cfg = pai(["config", "--json"], { cwd: dir });
+    if (cfg.ok && cfg.json && cfg.json.live === false) {
+      logPrune(`compact skip: live=false dir=${dir}`);
+      return;
+    }
     const pr = pai(["prune", "--json"], { cwd: dir });
     logPrune(`compact prune dir=${dir} ok=${pr.ok} ${JSON.stringify(pr.json ?? pr.error).slice(0, 200)}`);
     const marker = composeMarker(dir, sessionID);
     if (marker) {
-      const cr = pai(["consolidate", marker, "--arousal", "0.3"], { cwd: dir });
+      const cr = pai(["consolidate", "--text=" + marker, "--arousal", "0.3"], { cwd: dir });
       logPrune(`compact marker dir=${dir} ok=${cr.ok} len=${marker.length} ${JSON.stringify(cr.json ?? cr.error).slice(0, 200)}`);
     }
   } catch (e: any) {
@@ -443,7 +442,9 @@ async function pluginFactory(_input: any) {
           return;
         }
         logIngest(`chat.message ingest role=${role} len=${parts.join("\n").length} session=${_input?.sessionID}`);
-        const msgDir = _input?.directory || _input?.workspace?.directory || projectRoot() || projectDir() || process.cwd();
+        const msgDir = _input?.directory || _input?.workspace?.directory ||
+          (await sessionDir(_input?.sessionID)) ||
+          projectRoot() || projectDir() || process.cwd();
         await ingestLive(parts, msgDir, isUser ? "user" : "assistant");
       } catch (e: any) {
         logIngest(`chat.message exception ${e?.message}`);
@@ -488,7 +489,10 @@ async function pluginFactory(_input: any) {
         collect((props as any)?.message);
         collect((props as any)?.part);
         if (parts.length === 0) { logIngest(`event ${t} no parts text`); return; }
-        await ingestLive(parts);
+        const evDir = props?.directory || (event as any)?.directory ||
+          (await sessionDir(props?.sessionID || (event as any)?.sessionID)) ||
+          projectRoot() || projectDir() || process.cwd();
+        await ingestLive(parts, evDir);
       }
     },
     tool: {
@@ -532,7 +536,7 @@ async function pluginFactory(_input: any) {
         },
         execute: async (args: any, ctx: any) => {
           const dir = await resolveToolDir(args, ctx);
-          const r = pai(["recall", args?.text ?? "", "--k", String(args?.k ?? 8), "--json"], { cwd: dir });
+          const r = pai(["recall", "--text=" + (args?.text ?? ""), "--k", String(args?.k ?? 8), "--json"], { cwd: dir });
           return JSON.stringify(r.ok ? r.json : { error: r.error });
         },
       },
@@ -544,7 +548,7 @@ async function pluginFactory(_input: any) {
         },
         execute: async (args: any, ctx: any) => {
           const dir = await resolveToolDir(args, ctx);
-          const r = pai(["ask", args?.object ?? "", "--json"], { cwd: dir });
+          const r = pai(["ask", "--text=" + (args?.object ?? ""), "--json"], { cwd: dir });
           return JSON.stringify(r.ok ? r.json : { error: r.error });
         },
       },
@@ -694,7 +698,7 @@ async function pluginFactory(_input: any) {
           const dir = await resolveToolDir(args, ctx);
           const argv = ["query"];
           const qtext = args?.text || args?.query;
-          if (qtext) argv.push(qtext);
+          if (qtext) argv.push("--text=" + qtext);
           if (args?.sql) argv.push("--sql", args.sql);
           if (args?.cue) argv.push("--cue", args.cue);
           if (args?.objects) argv.push("--objects");
@@ -728,7 +732,7 @@ async function pluginFactory(_input: any) {
         },
         execute: async (args: any, ctx: any) => {
           const dir = await resolveToolDir(args, ctx);
-          const argv = ["consolidate", args?.text || ""];
+          const argv = ["consolidate", "--text=" + (args?.text || "")];
           if (args?.arousal !== undefined) argv.push("--arousal", String(args.arousal));
           if (args?.brain) argv.push("--brain", args.brain);
           argv.push("--json");
@@ -739,11 +743,11 @@ async function pluginFactory(_input: any) {
     },
     __positronic: {
       async recall(dir: string, text: string, k = 8) {
-        const r = pai(["recall", text ?? "", "--k", String(k), "--json"], { cwd: dir });
+        const r = pai(["recall", "--text=" + (text ?? ""), "--k", String(k), "--json"], { cwd: dir });
         return r.ok ? r.json : [];
       },
       async ask(dir: string, objectName: string) {
-        const r = pai(["ask", objectName ?? "", "--json"], { cwd: dir });
+        const r = pai(["ask", "--text=" + (objectName ?? ""), "--json"], { cwd: dir });
         return r.ok ? r.json : { found: false, episodes: [] };
       },
     },
@@ -815,8 +819,8 @@ export async function ingestAssistantOnce(text: unknown, dir: string, tag: strin
   if (!norm) return;
   const key = dir + "\n" + norm;
   if (__posIngestSeen.has(key)) { logIngest(`v2 ${tag} dedupe skip len=${text.length}`); return; }
+  if (__posIngestSeen.size >= 5000) __posIngestSeen.clear();
   __posIngestSeen.add(key);
-  if (__posIngestSeen.size > 5000) __posIngestSeen.clear();
   logIngest(`v2 ${tag} ingest len=${text.length}`);
   await ingestLive([text], dir, "assistant");
 }
@@ -830,8 +834,7 @@ export async function handleV2Event(ev: any) {
     // has `location.directory` (and session events repeat it in data.location).
     // A multi-project service re-claims the global projectRoot() whenever any
     // other project sets up, so falling back to it ingests this session's
-    // messages into whichever project set up last (seen live: a sure-mail
-    // session ingested into /usr/local/devel/pentest, skipped as live=false).
+    // messages into whichever project set up last.
     // The event's own location wins over the shared root; without it this is
     // unchanged.
     const evDir = asDir(ev && ev.location) || asDir(v2get(props, ["location"]));
@@ -893,13 +896,16 @@ export async function setupV2(ctx: any) {
   // project has been `positronic init`ed); directory/worktree are not, because
   // a multi-project service has passed its own cwd there.
   const envRoot = process.env.POSITRONIC_PROJECT_DIR;
-  const hostRoot = envRoot || ctxRoot(ctx);
   const locRoot = ctxProjectRoot(ctx);
-  setProjectRoot(hostRoot, {
-    trusted: Boolean(envRoot) ||
-      (locRoot !== undefined && hostRoot === locRoot && !isNoiseDir(locRoot)),
-  });
-  setPosClient(ctx && (ctx.client || ctx.session));
+  if (envRoot) {
+    setProjectRoot(envRoot, { trusted: true });
+  } else if (locRoot && !isNoiseDir(locRoot)) {
+    setProjectRoot(locRoot, { trusted: true });
+  } else {
+    setProjectRoot(ctxRoot(ctx), { trusted: false });
+  }
+  const posClient = ctx && (ctx.client || ctx.session);
+  if (posClient) setPosClient(posClient);
   // Fix 11 diagnostics: beta builds may pass an empty ctx — surface exactly
   // what is available so the global-install root question is answerable.
   // JSON.stringify hides getters/class props, so probe keys + candidate reads.
@@ -976,7 +982,12 @@ export async function setupV2(ctx: any) {
     try {
       const stream = await ctx.event.subscribe({ signal: controller.signal });
       for await (const ev of stream as any) { await handleV2Event(ev); }
-    } catch (e: any) { logIngest("v2 subscribe err " + (e && e.message)); }
+    } catch (e: any) {
+      logIngest("v2 subscribe err " + (e && e.message));
+      if ((globalThis as any).__positronicV2Abort === controller) {
+        (globalThis as any).__positronicV2Abort = undefined;
+      }
+    }
   })();
   // Clearing the global on cleanup: without this, an unload→reload cycle in
   // the same process would hit the guard above with no pump running (zombie).

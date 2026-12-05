@@ -1,9 +1,25 @@
 #!/usr/bin/env bash
-set -e
-# filename block — mirrors positronic-engram/.githooks/pre-commit de4c891
-blocked=$(git diff --cached --name-only 2>/dev/null | grep -E "brain_henry/state|memory\.db|people\.json|kairos_brain\.py|index\.jsonl|datasets/" 2>/dev/null || true)
-if [ -n "$blocked" ]; then echo "BLOCKED (filename):"; echo "$blocked"; exit 1; fi
-# content block — henry@ anywhere
-if git diff --cached -G "henry@" --name-only -- . ":(exclude).githooks" 2>/dev/null | grep -q .; then echo "BLOCKED (content henry@):"; git diff --cached -G "henry@" --name-only -- . ":(exclude).githooks"; exit 1; fi
-if git diff --cached -- . ":(exclude).githooks" 2>/dev/null | grep -q "henry@"; then echo "BLOCKED (content henry@)"; exit 1; fi
-exit 0
+set -euo pipefail
+# Scan pushed commits (or HEAD when run manually) for PII / brain DB leaks.
+BLOCK_FILES="brain_henry/state|memory\.db|\.db(-wal|-shm)?$|people\.json|kairos_brain\.py|index\.jsonl|datasets/|\.positronic/"
+found=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [ "$local_sha" = "0000000000000000000000000000000000000000" ]; then
+    continue
+  fi
+  if [ "$remote_sha" = "0000000000000000000000000000000000000000" ]; then
+    range="$local_sha"
+  else
+    range="${remote_sha}..${local_sha}"
+  fi
+  blocked=$(git diff-tree --no-commit-id --name-only -r "$range" 2>/dev/null | grep -E "$BLOCK_FILES" || true)
+  if [ -n "$blocked" ]; then
+    echo "BLOCKED (filename): $blocked" >&2
+    found=1
+  fi
+  if git log -p "$range" -- . ":(exclude).githooks" 2>/dev/null | grep -q "henry@"; then
+    echo "BLOCKED (content henry@) in $range" >&2
+    found=1
+  fi
+done
+exit $found

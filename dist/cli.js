@@ -53,12 +53,9 @@ if (argv.length === 0) {
 // We spawn `python3 -m positronic_ai` rather than rely on PAI's console
 // script PATH precedence to avoid a bin-name conflict between the two
 // installs (opencode plugin `positronic` vs PAI `positronic`).
-const r = spawnSync("python3", ["-m", "positronic_ai", ...argv], {
-    encoding: "utf-8",
+const py = process.env.POSITRONIC_PYTHON || process.env.PAI_PYTHON || "python3";
+const r = spawnSync(py, ["-m", "positronic_ai", ...argv], {
+    stdio: "inherit",
     timeout: 60000,
 });
-if (r.stdout)
-    process.stdout.write(r.stdout);
-if (r.stderr)
-    process.stderr.write(r.stderr);
 process.exit(r.status ?? 1);

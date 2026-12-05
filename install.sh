@@ -75,10 +75,14 @@ cd "$PLUGIN_DIR"
 npm install --silent 2>&1 | tail -n 5 || npm install 2>&1 | tail -n 20
 npm run build 2>&1 | tail -n 10
 
-# optional python dep (best-effort, handles PEP 668)
+# optional python deps (best-effort, handles PEP 668)
 if [ -f "$ENGRAM_DIR/engine/pyproject.toml" ]; then
   log "Installing engram python package (best-effort)..."
-  pip install -q --break-system-packages -e "$ENGRAM_DIR/engine" 2>&1 | tail -n 5 || pip install -q -e "$ENGRAM_DIR/engine" 2>&1 | tail -n 5 || warn "pip install -e engram failed (you can run manually: pip install --break-system-packages -e $ENGRAM_DIR/engine)"
+  python3 -m pip install -q --break-system-packages -e "$ENGRAM_DIR/engine" 2>&1 | tail -n 5 || python3 -m pip install -q -e "$ENGRAM_DIR/engine" 2>&1 | tail -n 5 || warn "pip install -e engram failed (you can run manually: python3 -m pip install --break-system-packages -e $ENGRAM_DIR/engine)"
+fi
+if ! python3 -c "import positronic_ai" >/dev/null 2>&1; then
+  log "Installing positronic-agent-interface (best-effort)..."
+  python3 -m pip install -q --break-system-packages "git+https://github.com/ShingWong/positronic-agent-interface.git" 2>&1 | tail -n 5 || python3 -m pip install -q "git+https://github.com/ShingWong/positronic-agent-interface.git" 2>&1 | tail -n 5 || warn "pip install positronic-agent-interface failed"
 fi
 
 # --- opencode config ---
@@ -92,48 +96,66 @@ else
 fi
 log "Configuring $TARGET -> $PLUGIN_URI"
 
-# create or patch JSONC/JSON (minimal jq-free)
+# create or patch JSONC/JSON safely (string-aware comment stripper; never corrupts URLs)
 if [ ! -f "$TARGET" ]; then
   printf '{\n  "$schema": "https://opencode.ai/config.json",\n  "plugin": ["%s"]\n}\n' "$PLUGIN_URI" > "$TARGET"
 else
-  # if already contains plugin, replace; else inject
-  if grep -q "positronic-opencode-plugin" "$TARGET" 2>/dev/null; then
-    # replace existing line (file:// or git+https)
-    # use python for safe JSONC patch (preserve comments best-effort via simple sed)
-    python3 - "$TARGET" "$PLUGIN_URI" <<'PY' 2>/dev/null || true
-import pathlib, re, sys, json
+  python3 - "$TARGET" "$PLUGIN_URI" <<'PY'
+import json, pathlib, sys
+
 p, uri = pathlib.Path(sys.argv[1]), sys.argv[2]
-t = p.read_text()
-# replace any positronic plugin entry
-t = re.sub(r'"[^"]*positronic-opencode-plugin[^"]*"', f'"{uri}"', t)
-# if no entry was replaced but plugin array exists without it, inject
-if '"positronic-opencode-plugin' not in t and '"plugin"' in t:
-    t = re.sub(r'"plugin"\s*:\s*\[', f'"plugin": ["{uri}", ', t)
-p.write_text(t)
-print("patched")
+raw = p.read_text(encoding="utf-8")
+
+def strip_jsonc(s: str) -> str:
+    out, i, n = [], 0, len(s)
+    in_str, esc = False, False
+    while i < n:
+        ch = s[i]
+        if in_str:
+            out.append(ch)
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+        elif ch == "/" and i + 1 < n and s[i + 1] == "/":
+            i += 2
+            while i < n and s[i] != "\n":
+                i += 1
+        elif ch == "/" and i + 1 < n and s[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (s[i] == "*" and s[i + 1] == "/"):
+                i += 1
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+try:
+    data = json.loads(strip_jsonc(raw))
+    if not isinstance(data, dict):
+        raise ValueError("top-level config is not an object")
+except Exception as exc:
+    sys.stderr.write(f"[warn] refusing to overwrite unparseable config {p}: {exc}\n")
+    sys.exit(1)
+
+plugins = data.get("plugin")
+if not isinstance(plugins, list):
+    plugins = []
+plugins = [x for x in plugins if not (isinstance(x, str) and "positronic-opencode-plugin" in x)]
+plugins.insert(0, uri)
+data["plugin"] = plugins
+data.setdefault("$schema", "https://opencode.ai/config.json")
+p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 PY
-  else
-    python3 - "$TARGET" "$PLUGIN_URI" <<'PY' 2>/dev/null || true
-import pathlib, re, sys
-p, uri = pathlib.Path(sys.argv[1]), sys.argv[2]
-t = p.read_text().strip()
-# remove trailing } for injection
-if t.endswith('}'):
-    t = t[:-1].rstrip()
-# ensure no trailing comma before adding
-t = t.rstrip().rstrip(',')
-if not t.endswith('{'):
-    t += ','
-t += f'\n  "plugin": ["{uri}"]\n}}\n'
-p.write_text(t)
-print("injected")
-PY
-  fi
-  # fallback: if python patch didn't change, do simple append via node
-  if ! grep -q "positronic-opencode-plugin" "$TARGET"; then
-    warn "patch fallback: rewriting $TARGET minimally"
-    node -e "const fs=require('fs'); const p=process.argv[1]; const uri=process.argv[2]; let j={}; try{let t=fs.readFileSync(p,'utf8'); j=JSON.parse(t.replace(/\/\/.*|\/\*[\s\S]*?\*\//g,''))}catch{}; j.plugin=j.plugin||[]; if(!j.plugin.includes(uri)) j.plugin.unshift(uri); j['\$schema']=j['\$schema']||'https://opencode.ai/config.json'; fs.writeFileSync(p, JSON.stringify(j,null,2));" "$TARGET" "$PLUGIN_URI" 2>&1 | tail -n 5 || true
-  fi
 fi
 cat "$TARGET" | head -n 20
 

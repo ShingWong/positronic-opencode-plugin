@@ -41,6 +41,9 @@ if importlib.util.find_spec("memeng") is None:
         sys.path.insert(0, str(_SIBLING))
 
 import json
+import os
+import re
+import tempfile
 
 from memeng.store import SQLiteStore
 from memeng.engine import MemoryEngine
@@ -49,6 +52,13 @@ from memeng.engine import MemoryEngine
 ALLOWED_PROFILES = {"balanced", "archival", "long_term", "short_term"}
 ALLOWED_EMBEDS = {"lexical", "local", "remote"}
 ENGRAM_TAG = "v0.3.1"
+_BRAIN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def _validate_brain_name(name: str) -> str:
+    if not isinstance(name, str) or not name or ".." in name or "/" in name or "\\" in name or not _BRAIN_NAME_RE.fullmatch(name):
+        raise ValueError(f"invalid brain name: {name!r}")
+    return name
 
 
 def _config_path(project_dir) -> Path:
@@ -93,9 +103,10 @@ def load_config(project_dir) -> dict:
 
 def save_config(project_dir, cfg: dict) -> None:
     """Write .positronic/config.json (validates engram_tag default)."""
-    # Validate brains profiles
+    # Validate brains profiles and names
     brains = cfg.get("brains", {})
     for name, bcfg in brains.items():
+        _validate_brain_name(name)
         prof = bcfg.get("profile")
         if prof and prof not in ALLOWED_PROFILES:
             raise ValueError(f"unknown retention profile: {prof}")
@@ -111,7 +122,19 @@ def save_config(project_dir, cfg: dict) -> None:
         cfg["brains"] = {}
     p = _config_path(project_dir)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(cfg, indent=2))
+    payload = json.dumps(cfg, indent=2)
+    fd, tmp_name = tempfile.mkstemp(prefix=".config-", suffix=".tmp", dir=str(p.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+            fh.flush()
+        os.replace(tmp_name, p)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def get_brains(project_dir) -> dict:
@@ -124,12 +147,16 @@ def init_brain(project_dir, name: str, profile: str, embed: str = "lexical", thr
     Also updates .positronic/config.json brains dict and ensures engram_tag pin.
     Returns path to memory.db as string.
     """
+    _validate_brain_name(name)
     if profile not in ALLOWED_PROFILES:
         raise ValueError(f"unknown retention profile: {profile}")
     if embed not in ALLOWED_EMBEDS:
         raise ValueError(f"unknown embed choice: {embed}")
 
-    p = Path(project_dir) / ".positronic" / "brains" / name
+    root = (Path(project_dir) / ".positronic" / "brains").resolve()
+    p = (root / name).resolve()
+    if not p.is_relative_to(root) or p == root:
+        raise ValueError(f"invalid brain name: {name!r}")
     p.mkdir(parents=True, exist_ok=True)
     db_path = p / "memory.db"
     s = SQLiteStore(str(db_path))
@@ -141,18 +168,14 @@ def init_brain(project_dir, name: str, profile: str, embed: str = "lexical", thr
     finally:
         s.conn.close()
 
-    # update config
+    # update config atomically
     cfg = _ensure_config(project_dir)
     cfg["brains"][name] = {"profile": profile, "embed": embed}
     if threshold is not None:
         cfg["brains"][name]["threshold"] = threshold
-    # ensure engram_tag pinned
     if "engram_tag" not in cfg:
         cfg["engram_tag"] = ENGRAM_TAG
-    # write back
-    cp = _config_path(project_dir)
-    cp.parent.mkdir(parents=True, exist_ok=True)
-    cp.write_text(json.dumps(cfg, indent=2))
+    save_config(project_dir, cfg)
 
     return str(db_path)
 

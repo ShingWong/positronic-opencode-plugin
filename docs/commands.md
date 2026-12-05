@@ -132,8 +132,7 @@ positronic update --tail 50 --json         # {"logTail":[...]}
     the env var entirely.
   - **Tool calls resolve per session (Fix 14).** A shared daemon calls `setup()`
     once per project, but `__posProjectRoot` is one global slot: the last setup
-    won, so a tool call in project A could read/write project B's brain (see
-    issue #1, `sun-portal` returned from a `sure-state` session). Every tool now
+    won, so a tool call in project A could read/write project B's brain. Every tool now
     resolves its cwd with `resolveToolDir(args, ctx)`:
     `args.dir` → `sessionDir(ctx.sessionID)` → `ctx.location`/`.project` →
     `directory`/`worktree` → global fallbacks. When a session's project has no
@@ -160,15 +159,12 @@ positronic update --tail 50 --json         # {"logTail":[...]}
     first `init` lands in the right brain. `directory`/`worktree` are not
     trusted the same way — a shared serve daemon passes its own cwd there —
     and noise never wins: `isNoiseDir()` rejects `$HOME`, the daemon's cwd,
-    and an ancestor of an already-claimed project (seen live: `setup
-    location=$HOME`), so none can steal the root from a real project.
+    and an ancestor of an already-claimed project, so none can steal the root from a real project.
   - **Ingest routes on the event's own location (Fix 13).** Every v2 event
     carries `location.directory` (envelope; session events repeat it in
     `data.location`), and that dir wins over the shared `projectRoot()`. The
     shared root is re-claimed whenever *another* project sets up, which used
-    to send each session's messages to whichever project set up last (seen
-    live: a sure-mail session ingesting into `/usr/local/devel/pentest`,
-    dropped there as `live=false`). No event location → the chain above,
+    to send each session's messages to whichever project set up last. No event location → the chain above,
     unchanged.
   - `positronic.llm-stat` / `llm-setup` spawn PAI with `cwd: resolveToolDir()`, so
     the bge probe reads **this** project's `embed.local_url` instead of
